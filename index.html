@@ -1,0 +1,858 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>MRZoff — 3D шутер (режимы: 2x2, 1x1, 5x5 обезвреживание)</title>
+<style>
+  html,body{margin:0;height:100%;background:#87b9e8;overflow:hidden;font-family:Consolas,monospace;color:#fff;cursor:none}
+  canvas{display:block}
+  #hud{position:fixed;top:10px;left:10px;right:10px;display:flex;justify-content:space-between;pointer-events:none;font-size:15px;text-shadow:0 2px 6px #000;z-index:5}
+  .box{background:#0008;padding:6px 12px;border-radius:8px;border:1px solid #fff4}
+  #overlay{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:linear-gradient(#87b9e8,#dfeaf5);text-align:center;gap:10px;z-index:10;cursor:default;overflow:auto;padding:20px}
+  #overlay h1{margin:0;font-size:54px;color:#fff;text-shadow:0 4px 0 #4a7fb5,0 8px 24px #0006;letter-spacing:8px}
+  #overlay p{margin:4px;color:#123}
+  button{font-family:inherit;font-size:16px;padding:9px 18px;margin:5px;background:#ffb347;color:#222;border:3px solid #fff;border-radius:10px;cursor:pointer;transition:.15s;box-shadow:0 4px 0 #b8791f}
+  button:hover{background:#ffd27a;transform:translateY(-2px);box-shadow:0 6px 0 #b8791f}
+  .k{display:inline-block;background:#fff;border:1px solid #9ab;border-radius:4px;padding:1px 7px;margin:0 2px;color:#123}
+  #crosshair{position:fixed;left:50%;top:50%;width:20px;height:20px;margin:-10px 0 0 -10px;pointer-events:none;z-index:5}
+  #crosshair:before,#crosshair:after{content:'';position:absolute;background:#fff;box-shadow:0 0 3px #000}
+  #crosshair:before{left:9px;top:0;width:2px;height:20px}
+  #crosshair:after{left:0;top:9px;width:20px;height:2px}
+  #loading{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#87b9e8;color:#123;font-size:24px;z-index:20}
+  #hint{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:#0008;padding:6px 14px;border-radius:8px;font-size:13px;color:#fff;z-index:5;pointer-events:none;text-align:center}
+  #net{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:#fff;color:#123;padding:20px;border-radius:12px;z-index:15;display:none;flex-direction:column;gap:8px;min-width:320px}
+  #net input,#net select{padding:8px;font-size:15px;border:2px solid #9ab;border-radius:6px}
+  #net button{font-size:15px;padding:8px 14px}
+  #bombHud{position:fixed;top:60px;left:50%;transform:translateX(-50%);background:#000c;padding:10px 20px;border-radius:10px;font-size:20px;font-weight:bold;z-index:6;display:none;border:2px solid #f55}
+  #scoreHud{position:fixed;top:60px;left:10px;background:#000a;padding:6px 12px;border-radius:8px;font-size:15px;z-index:5;display:none}
+</style>
+</head>
+<body>
+<div id="loading">Загрузка MRZoff...</div>
+<canvas id="cv"></canvas>
+<div id="crosshair"></div>
+<div id="hud">
+  <div class="box" id="p1hud">Ты: ❤ 100 | ⚔ 0</div>
+  <div class="box" id="p2hud">P2: ❤ 100 | ⚔ 0</div>
+</div>
+<div id="bombHud">💣 БОМБА</div>
+<div id="scoreHud">CT 0 : 0 T</div>
+<div id="hint">WASD — движение · Мышь — обзор · ЛКМ — огонь · E — заложить/обезвредить бомбу</div>
+<div id="overlay" style="display:none">
+  <h1>MRZoff</h1>
+  <p style="font-size:16px">Выберите режим</p>
+  <button onclick="startLocal('solo')">ОДИНОЧКА (волны)</button>
+  <button onclick="startLocal('coop')">КООП (локально)</button>
+  <button onclick="startLocal('vs')">ДУЭЛЬ 1×1 (локально)</button>
+  <button onclick="startLocal('2x2')">СОЮЗНИКИ 2×2 (локально)</button>
+  <button onclick="openNet()">СЕТЕВАЯ ИГРА (Firebase)</button>
+  <p style="font-size:12px;color:#345"><span class="k">WASD</span> · <span class="k">Мышь</span> · <span class="k">ЛКМ</span> · <span class="k">E</span> — бомба</p>
+</div>
+<div id="net">
+  <h3 style="margin:0">Сетевая игра</h3>
+  <input id="roomInput" placeholder="Код комнаты" value="mrzoff-1">
+  <select id="modeSelect">
+    <option value="coop">Кооп (волны)</option>
+    <option value="1x1">Дуэль 1×1</option>
+    <option value="2x2">Союзники 2×2</option>
+    <option value="defuse">Обезвреживание 5×5</option>
+  </select>
+  <select id="teamSelect">
+    <option value="ct">Я — CT (контр-террорист)</option>
+    <option value="t">Я — T (террорист)</option>
+  </select>
+  <button onclick="joinRoom()">Войти в комнату</button>
+  <button onclick="closeNet()">Отмена</button>
+  <p id="netStatus" style="margin:0;font-size:13px"></p>
+</div>
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+import { getDatabase, ref, set, onValue, update, onDisconnect, serverTimestamp, remove, get } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyALEklkSLU3zWZKe4IxIsgrXGIHt5y0BxA",
+  authDomain: "mrzoff.firebaseapp.com",
+  databaseURL: "https://mrzoff-default-rtdb.firebaseio.com/",
+  projectId: "mrzoff",
+  storageBucket: "mrzoff.firebasestorage.app",
+  messagingSenderId: "152498365171",
+  appId: "1:152498365171:web:8e302a9810573744824d86"
+};
+let fbApp=null,fbDb=null;
+try{ fbApp=initializeApp(firebaseConfig); fbDb=getDatabase(fbApp); }catch(e){ console.warn(e); }
+
+// ---------- Рендер ----------
+const canvas=document.getElementById('cv');
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.1;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+const scene=new THREE.Scene();
+scene.fog=new THREE.Fog(0xbcd6f0,60,220);
+scene.background=new THREE.Color(0x87b9e8);
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.1,500);
+camera.rotation.order='YXZ';scene.add(camera);
+
+scene.add(new THREE.HemisphereLight(0xbfe3ff,0x5a7a3a,0.9));
+const sun=new THREE.DirectionalLight(0xfff2d0,2.2);
+sun.position.set(40,80,30);sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048);
+sun.shadow.camera.left=-90;sun.shadow.camera.right=90;
+sun.shadow.camera.top=90;sun.shadow.camera.bottom=-90;
+sun.shadow.camera.near=1;sun.shadow.camera.far=250;
+sun.shadow.bias=-0.0005;scene.add(sun);
+const fill=new THREE.DirectionalLight(0x88aaff,0.35);
+fill.position.set(-30,20,-40);scene.add(fill);
+
+// ---------- Текстуры ----------
+function makeCanvasTex(draw,size=256,repeat=1){
+  const c=document.createElement('canvas');c.width=c.height=size;
+  draw(c.getContext('2d'),size);
+  const t=new THREE.CanvasTexture(c);
+  t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(repeat,repeat);
+  t.anisotropy=8;t.colorSpace=THREE.SRGBColorSpace;
+  return t;
+}
+const grassTex=makeCanvasTex((c,s)=>{
+  c.fillStyle='#5aa34a';c.fillRect(0,0,s,s);
+  for(let i=0;i<4000;i++){
+    c.fillStyle=`rgb(${60+Math.random()*50},${90+Math.random()*90},${40+Math.random()*40})`;
+    c.fillRect(Math.random()*s,Math.random()*s,2,3+Math.random()*5);
+  }
+},256,30);
+const stoneTex=makeCanvasTex((c,s)=>{
+  c.fillStyle='#c8c0b0';c.fillRect(0,0,s,s);
+  for(let y=0;y<s;y+=32)for(let x=0;x<s;x+=32){
+    const g=150+Math.random()*60;
+    c.fillStyle=`rgb(${g},${g-10},${g-30})`;c.fillRect(x+1,y+1,30,30);
+    c.strokeStyle='#8a8070';c.lineWidth=2;c.strokeRect(x+1,y+1,30,30);
+  }
+},256,2);
+const woodTex=makeCanvasTex((c,s)=>{
+  c.fillStyle='#8a5a2b';c.fillRect(0,0,s,s);
+  for(let i=0;i<40;i++){
+    c.fillStyle=`rgba(${60+Math.random()*40},${30+Math.random()*30},10,0.35)`;
+    c.fillRect(0,Math.random()*s,s,2+Math.random()*3);
+  }
+  for(let i=0;i<8;i++){c.fillStyle='rgba(40,20,10,0.5)';c.fillRect(Math.random()*s,0,3,s);}
+},256,1);
+const roofTex=makeCanvasTex((c,s)=>{
+  c.fillStyle='#b04a2a';c.fillRect(0,0,s,s);
+  for(let y=0;y<s;y+=16)for(let x=0;x<s;x+=16){
+    c.fillStyle=`rgb(${150+Math.random()*60},${60+Math.random()*30},${30+Math.random()*20})`;
+    c.fillRect(x+1,y+1,14,14);
+  }
+},256,2);
+const grassMat=new THREE.MeshStandardMaterial({map:grassTex,roughness:0.95});
+const stoneMat=new THREE.MeshStandardMaterial({map:stoneTex,roughness:0.9});
+const woodMat=new THREE.MeshStandardMaterial({map:woodTex,roughness:0.8});
+const roofMat=new THREE.MeshStandardMaterial({map:roofTex,roughness:0.7});
+const trunkMat=new THREE.MeshStandardMaterial({color:0x6b4a2a,roughness:0.9});
+const leafMat=new THREE.MeshStandardMaterial({color:0x3d8a3a,roughness:0.85});
+const rockMat=new THREE.MeshStandardMaterial({color:0x8a8a8e,roughness:0.95});
+
+// ---------- Мир ----------
+const ARENA=55;
+const world=new THREE.Group();scene.add(world);
+{
+  const m=new THREE.Mesh(new THREE.PlaneGeometry(ARENA*2.4,ARENA*2.4),grassMat);
+  m.rotation.x=-Math.PI/2;m.receiveShadow=true;world.add(m);
+}
+{
+  const m=new THREE.Mesh(new THREE.CircleGeometry(12,32),stoneMat);
+  m.rotation.x=-Math.PI/2;m.position.y=0.01;m.receiveShadow=true;world.add(m);
+}
+for(let i=0;i<4;i++){
+  const ang=i*Math.PI/2;
+  const m=new THREE.Mesh(new THREE.BoxGeometry(ARENA*2,2.4,0.5),woodMat);
+  m.position.set(Math.sin(ang)*ARENA,1.2,Math.cos(ang)*ARENA);
+  m.rotation.y=ang;m.castShadow=true;m.receiveShadow=true;world.add(m);
+}
+function addTree(x,z,s){
+  const g=new THREE.Group();
+  const trunk=new THREE.Mesh(new THREE.CylinderGeometry(0.35*s,0.5*s,3*s,8),trunkMat);
+  trunk.position.y=1.5*s;trunk.castShadow=true;g.add(trunk);
+  for(let k=0;k<3;k++){
+    const cone=new THREE.Mesh(new THREE.ConeGeometry((1.8-k*0.4)*s,(1.8-k*0.2)*s,10),leafMat);
+    cone.position.y=(3+k*1.1)*s;cone.castShadow=true;g.add(cone);
+  }
+  g.position.set(x,0,z);world.add(g);
+}
+for(let i=0;i<70;i++){
+  const a=Math.random()*Math.PI*2,r=ARENA*0.72+Math.random()*ARENA*0.4;
+  addTree(Math.cos(a)*r,Math.sin(a)*r,1.2+Math.random()*1.6);
+}
+function addHouse(x,z,rot,s){
+  const g=new THREE.Group();
+  const walls=new THREE.Mesh(new THREE.BoxGeometry(s,s*0.9,s),stoneMat);
+  walls.position.y=s*0.45;walls.castShadow=true;walls.receiveShadow=true;g.add(walls);
+  const roof=new THREE.Mesh(new THREE.ConeGeometry(s*0.85,s*0.6,4),roofMat);
+  roof.position.y=s*0.9+s*0.3;roof.rotation.y=Math.PI/4;roof.castShadow=true;g.add(roof);
+  const door=new THREE.Mesh(new THREE.BoxGeometry(s*0.25,s*0.55,0.1),woodMat);
+  door.position.set(0,s*0.3,s*0.51);g.add(door);
+  g.position.set(x,0,z);g.rotation.y=rot;world.add(g);
+}
+for(let i=0;i<12;i++){
+  const a=Math.random()*Math.PI*2,r=ARENA*0.85+Math.random()*25;
+  addHouse(Math.cos(a)*r,Math.sin(a)*r,Math.random()*Math.PI,4+Math.random()*2);
+}
+for(let i=0;i<50;i++){
+  const a=Math.random()*Math.PI*2,r=8+Math.random()*ARENA*0.75;
+  const s=0.5+Math.random()*1.5;
+  const rock=new THREE.Mesh(new THREE.DodecahedronGeometry(s,0),rockMat);
+  rock.position.set(Math.cos(a)*r,s*0.5,Math.sin(a)*r);
+  rock.rotation.set(Math.random()*3,Math.random()*3,Math.random()*3);
+  rock.castShadow=true;rock.receiveShadow=true;world.add(rock);
+}
+
+// ---------- Оружие ----------
+const gunGroup=new THREE.Group();camera.add(gunGroup);
+{
+  const gunMat=new THREE.MeshStandardMaterial({color:0x2a2a30,roughness:0.35,metalness:0.8});
+  const gripMat=new THREE.MeshStandardMaterial({color:0x1a1a1e,roughness:0.6,metalness:0.4});
+  const body=new THREE.Mesh(new THREE.BoxGeometry(0.12,0.14,0.7),gunMat);
+  body.position.set(0.28,-0.22,-0.55);gunGroup.add(body);
+  const barrel=new THREE.Mesh(new THREE.CylinderGeometry(0.035,0.035,0.6,10),gunMat);
+  barrel.rotation.x=Math.PI/2;barrel.position.set(0.28,-0.19,-1.0);gunGroup.add(barrel);
+  const grip=new THREE.Mesh(new THREE.BoxGeometry(0.1,0.24,0.12),gripMat);
+  grip.position.set(0.28,-0.36,-0.42);grip.rotation.x=0.25;gunGroup.add(grip);
+  const mag=new THREE.Mesh(new THREE.BoxGeometry(0.08,0.22,0.12),gripMat);
+  mag.position.set(0.28,-0.36,-0.6);mag.rotation.x=-0.15;gunGroup.add(mag);
+  const sight=new THREE.Mesh(new THREE.BoxGeometry(0.03,0.05,0.03),gripMat);
+  sight.position.set(0.28,-0.13,-0.85);gunGroup.add(sight);
+  const flashMat=new THREE.MeshBasicMaterial({color:0xffcc44,transparent:true,opacity:0});
+  const flash=new THREE.Mesh(new THREE.SphereGeometry(0.08,8,6),flashMat);
+  flash.position.set(0.28,-0.19,-1.35);flash.name='flash';gunGroup.add(flash);
+}
+
+// ---------- Меши ----------
+function makePlayerMesh(color){
+  const g=new THREE.Group();
+  const bodyMat=new THREE.MeshStandardMaterial({color,roughness:0.6,metalness:0.1});
+  const skinMat=new THREE.MeshStandardMaterial({color:0xf0c8a0,roughness:0.8});
+  const darkMat=new THREE.MeshStandardMaterial({color:0x222833,roughness:0.9});
+  for(const sx of [-0.25,0.25]){
+    const leg=new THREE.Mesh(new THREE.BoxGeometry(0.32,0.85,0.32),darkMat);
+    leg.position.set(sx,0.42,0);leg.castShadow=true;g.add(leg);
+  }
+  const torso=new THREE.Mesh(new THREE.BoxGeometry(0.85,0.95,0.55),bodyMat);
+  torso.position.y=1.32;torso.castShadow=true;g.add(torso);
+  const head=new THREE.Mesh(new THREE.SphereGeometry(0.32,20,16),skinMat);
+  head.position.y=2.05;head.castShadow=true;g.add(head);
+  const helm=new THREE.Mesh(new THREE.SphereGeometry(0.36,20,16,0,Math.PI*2,0,Math.PI*0.6),bodyMat);
+  helm.position.y=2.12;helm.castShadow=true;g.add(helm);
+  for(const sx of [-0.55,0.55]){
+    const arm=new THREE.Mesh(new THREE.BoxGeometry(0.28,0.8,0.28),bodyMat);
+    arm.position.set(sx,1.35,0.1);arm.castShadow=true;g.add(arm);
+  }
+  const gun=new THREE.Mesh(new THREE.BoxGeometry(0.18,0.18,1.3),new THREE.MeshStandardMaterial({color:0x2a2a30,roughness:0.4,metalness:0.7}));
+  gun.position.set(0.35,1.35,0.95);gun.castShadow=true;g.add(gun);
+  return g;
+}
+function makeEnemyMesh(color,r){
+  const g=new THREE.Group();
+  const mat=new THREE.MeshStandardMaterial({color,roughness:0.5,emissive:color,emissiveIntensity:0.25});
+  const body=new THREE.Mesh(new THREE.SphereGeometry(r,20,16),mat);
+  body.castShadow=true;g.add(body);
+  const eyeMat=new THREE.MeshStandardMaterial({color:0xffffff,emissive:0xffffff,emissiveIntensity:0.8});
+  for(const sx of [-0.35,0.35]){
+    const eye=new THREE.Mesh(new THREE.SphereGeometry(r*0.18,10,8),eyeMat);
+    eye.position.set(sx*r,0.15*r,r*0.85);g.add(eye);
+  }
+  return g;
+}
+
+// ---------- Частицы ----------
+const partGeo=new THREE.SphereGeometry(0.15,6,4);
+const particlePool=[];const particleGroup=new THREE.Group();scene.add(particleGroup);
+for(let i=0;i<300;i++){
+  const m=new THREE.Mesh(partGeo,new THREE.MeshBasicMaterial({color:0xffffff,transparent:true}));
+  m.visible=false;particleGroup.add(m);particlePool.push({mesh:m,alive:false,vx:0,vy:0,vz:0,life:0,max:1});
+}
+function burst(x,y,z,color,n=12){
+  let spawned=0;
+  for(const p of particlePool){
+    if(p.alive)continue;
+    const a=Math.random()*Math.PI*2,ph=Math.random()*Math.PI;
+    const s=3+Math.random()*10;
+    p.alive=true;p.life=p.max=0.4+Math.random()*0.5;
+    p.vx=Math.sin(ph)*Math.cos(a)*s;p.vy=Math.cos(ph)*s+3;p.vz=Math.sin(ph)*Math.sin(a)*s;
+    p.mesh.position.set(x,y,z);p.mesh.visible=true;
+    p.mesh.material.color.setHex(color);p.mesh.material.opacity=1;
+    p.mesh.scale.setScalar(0.4+Math.random()*0.6);
+    if(++spawned>=n)break;
+  }
+}
+
+// ---------- Снаряды ----------
+const bullets=[];
+const bulletGeo=new THREE.SphereGeometry(0.18,10,8);
+const EYE_H=1.7;
+function shoot(p){
+  if(p.cool>0)return;
+  p.cool=0.11;
+  const mat=new THREE.MeshBasicMaterial({color:p.colorHex});
+  const mesh=new THREE.Mesh(bulletGeo,mat);
+  const dx=Math.sin(p.angle),dz=Math.cos(p.angle);
+  const bx=p.x+dx*1.2, by=EYE_H, bz=p.z+dz*1.2;
+  mesh.position.set(bx,by,bz);scene.add(mesh);
+  const b={mesh,x:bx,y:by,z:bz,vx:dx*70,vy:0,vz:dz*70,life:2,owner:p.id,team:p.team,dmg:25,colorHex:p.colorHex};
+  bullets.push(b);
+  if(online) netSendBullet(b);
+  const flash=gunGroup.getObjectByName('flash');
+  if(flash){flash.material.opacity=1;flash.scale.setScalar(1+Math.random()*0.8);}
+}
+
+// ---------- Состояние ----------
+let mode='solo',running=false,lastT=0,time=0,wave=1,kills=0;
+let players=[],enemies=[],pickups=[],spawnTimer=0;
+let teams={ct:0,t:0}; // счёт раундов
+let roundActive=false,roundTime=0;
+const keys={};
+addEventListener('keydown',e=>{keys[e.code]=true;if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code))e.preventDefault();});
+addEventListener('keyup',e=>{keys[e.code]=false;});
+let yaw=0,pitch=0;
+addEventListener('mousemove',e=>{
+  if(!running||document.pointerLockElement!==canvas)return;
+  yaw-=e.movementX*0.0025;
+  pitch-=e.movementY*0.0025;
+  pitch=Math.max(-Math.PI/2+0.05,Math.min(Math.PI/2-0.05,pitch));
+});
+canvas.addEventListener('mousedown',e=>{
+  if(e.button===0){
+    if(running&&document.pointerLockElement!==canvas){canvas.requestPointerLock();return;}
+    if(players[0])players[0].shoot=true;
+  }
+});
+addEventListener('mouseup',e=>{if(e.button===0&&players[0])players[0].shoot=false;});
+addEventListener('keydown',e=>{
+  if(e.code==='KeyE'&&running) tryBombAction();
+});
+
+function clearScene(){
+  for(const b of bullets)scene.remove(b.mesh);bullets.length=0;
+  for(const e of enemies)scene.remove(e.mesh);enemies.length=0;
+  for(const pk of pickups)scene.remove(pk.mesh);pickups.length=0;
+  for(const p of particlePool){p.alive=false;p.mesh.visible=false;}
+  for(const p of players){if(p.mesh)scene.remove(p.mesh);}
+  players=[];
+  for(const rp of remotePlayers)scene.remove(rp.mesh);
+  remotePlayers=[];
+  for(const rb of remoteBullets)scene.remove(rb.mesh);
+  remoteBullets=[];
+  removeBomb();
+}
+function mkPlayer(x,z,id,team){
+  const colorHex=team==='ct'?0x33aaff:(team==='t'?0xff8a2a:0x33ff55);
+  let mesh=null;
+  if(id!==0){mesh=makePlayerMesh(colorHex);mesh.position.set(x,0,z);scene.add(mesh);}
+  return {x,y:0,z,hp:100,maxhp:100,speed:14,angle:0,cool:0,score:0,shoot:false,id,team,colorHex,inv:0,mesh,alive:true};
+}
+function startLocal(m){
+  clearScene();
+  mode=m;running=true;time=0;wave=1;kills=0;spawnTimer=0;
+  teams={ct:0,t:0};
+  roundActive=(m==='vs'||m==='2x2'||m==='defuse');
+  roundTime=(m==='defuse')?115:60;
+  if(m==='solo')players.push(mkPlayer(-8,0,0,'ct'));
+  else if(m==='coop'){players.push(mkPlayer(-8,0,0,'ct'));players.push(mkPlayer(8,0,1,'ct'));}
+  else if(m==='vs'){players.push(mkPlayer(-8,0,0,'ct'));players.push(mkPlayer(8,0,1,'t'));}
+  else if(m==='2x2'){
+    players.push(mkPlayer(-8,0,0,'ct'));players.push(mkPlayer(-11,0,1,'ct'));
+    players.push(mkPlayer(8,0,2,'t'));players.push(mkPlayer(11,0,3,'t'));
+  }
+  else if(m==='defuse'){
+    players.push(mkPlayer(-8,0,0,'ct'));players.push(mkPlayer(-11,0,1,'ct'));
+    players.push(mkPlayer(-14,0,2,'ct'));players.push(mkPlayer(-17,0,3,'ct'));
+    players.push(mkPlayer(-20,0,4,'ct'));
+    players.push(mkPlayer(8,0,5,'t'));players.push(mkPlayer(11,0,6,'t'));
+    players.push(mkPlayer(14,0,7,'t'));players.push(mkPlayer(17,0,8,'t'));
+    players.push(mkPlayer(20,0,9,'t'));
+  }
+  yaw=0;pitch=0;
+  document.getElementById('overlay').style.display='none';
+  document.getElementById('p2hud').style.display=(m==='solo')?'none':'block';
+  document.getElementById('scoreHud').style.display=(m==='2x2'||m==='defuse'||m==='vs')?'block':'none';
+  if(m==='defuse') spawnBomb();
+  canvas.requestPointerLock();
+}
+window.startLocal=startLocal;
+
+function spawnEnemy(){
+  const a=Math.random()*Math.PI*2,r=ARENA*0.85;
+  const x=Math.cos(a)*r,z=Math.sin(a)*r;
+  const hp=30+wave*12;
+  const r0=0.9+Math.random()*0.5;
+  const color=Math.random()<0.2?0xffcc22:0xdd2222;
+  const mesh=makeEnemyMesh(color,r0);
+  mesh.position.set(x,r0,z);scene.add(mesh);
+  enemies.push({x,z,y:r0,r:r0,hp,maxhp:hp,speed:3+wave*0.5+Math.random()*2,color,mesh});
+}
+function spawnPickup(x,z){
+  const type=Math.random()<0.5?'hp':'ammo';
+  const col=type==='hp'?0x33ff55:0xffcc22;
+  const mat=new THREE.MeshStandardMaterial({color:col,emissive:col,emissiveIntensity:0.5,roughness:0.4,metalness:0.3});
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(0.7,0.7,0.7),mat);
+  mesh.position.set(x,1,z);mesh.castShadow=true;scene.add(mesh);
+  pickups.push({x,z,type,mesh});
+}
+function endGame(winner){
+  running=false;
+  if(document.pointerLockElement)document.exitPointerLock();
+  const ov=document.getElementById('overlay');
+  ov.style.display='flex';
+  let msg;
+  if(mode==='vs')msg=winner===0?'ИГРОК 1 ПОБЕДИЛ!':'ИГРОК 2 ПОБЕДИЛ!';
+  else if(mode==='2x2'||mode==='defuse')msg=winner==='ct'?'CT ПОБЕДИЛИ!':'T ПОБЕДИЛИ!';
+  else msg='ВЫ ПРОИГРАЛИ... но были круты';
+  ov.innerHTML=`<h1>MRZoff</h1><p style="font-size:22px;color:#123">${msg}</p><p style="color:#123">Волна: ${wave} · Убито: ${kills} · Время: ${time.toFixed(1)}с</p>
+    <button onclick="startLocal('solo')">СОЛО</button>
+    <button onclick="startLocal('coop')">КООП</button>
+    <button onclick="startLocal('vs')">ДУЭЛЬ 1×1</button>
+    <button onclick="startLocal('2x2')">СОЮЗНИКИ 2×2</button>
+    <button onclick="startLocal('defuse')">ОБЕЗВРЕЖИВАНИЕ 5×5</button>`;
+}
+
+// =====================================================================
+// ===================== БОМБА (DEFUSE 5x5) ============================
+// =====================================================================
+let bomb=null; // {mesh, x,z, planted:false, defused:false, timer:40}
+let bombSite={x:0,z:0};
+let defuseProgress=0;
+function spawnBomb(){
+  removeBomb();
+  // точка закладки — центр площадки
+  bombSite={x:0,z:0};
+  const mat=new THREE.MeshStandardMaterial({color:0x222222,emissive:0xff2222,emissiveIntensity:0.6,roughness:0.5});
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(0.6,0.4,0.6),mat);
+  mesh.position.set(bombSite.x,0.2,bombSite.z);
+  mesh.castShadow=true;scene.add(mesh);
+  bomb={mesh,x:bombSite.x,z:bombSite.z,planted:false,defused:false,timer:40,carriedBy:null};
+  defuseProgress=0;
+  updateBombHud();
+}
+function removeBomb(){
+  if(bomb&&bomb.mesh)scene.remove(bomb.mesh);
+  bomb=null;defuseProgress=0;
+  document.getElementById('bombHud').style.display='none';
+}
+function tryBombAction(){
+  if(mode!=='defuse'||!bomb||!players[0])return;
+  const p=players[0];
+  const d=Math.hypot(p.x-bomb.x,p.z-bomb.z);
+  if(p.team==='t'&&!bomb.planted&&d<2.5){
+    bomb.planted=true;bomb.timer=40;
+    document.getElementById('bombHud').style.display='block';
+    document.getElementById('bombHud').textContent='💣 БОМБА ЗАЛОЖЕНА';
+    if(online) netPlantBomb();
+    return;
+  }
+  if(p.team==='ct'&&bomb.planted&&!bomb.defused&&d<2.5){
+    defuseProgress+=0.34; // 3 нажатия
+    if(defuseProgress>=1){
+      bomb.defused=true;
+      document.getElementById('bombHud').textContent='✅ БОМБА ОБЕЗВРЕЖЕНА';
+      teams.ct++;
+      updateScoreHud();
+      if(online) netDefuseBomb();
+      setTimeout(()=>{ if(running) endGame('ct'); },800);
+    } else {
+      document.getElementById('bombHud').textContent=`🔧 ОБЕЗВРЕЖИВАНИЕ... ${Math.round(defuseProgress*100)}%`;
+    }
+  }
+}
+function updateBombHud(){
+  if(mode!=='defuse'||!bomb){document.getElementById('bombHud').style.display='none';return;}
+  const el=document.getElementById('bombHud');
+  el.style.display='block';
+  if(bomb.planted&&!bomb.defused){
+    el.textContent=`💣 БОМБА: ${Math.ceil(bomb.timer)}с`;
+    el.style.borderColor='#f55';
+  } else if(bomb.defused){
+    el.textContent='✅ ОБЕЗВРЕЖЕНА';
+    el.style.borderColor='#5f5';
+  } else {
+    el.textContent=(players[0]&&players[0].team==='t')?'💣 Донесите бомбу до центра (E)':'💣 Бомба ещё не заложена';
+    el.style.borderColor='#f55';
+  }
+}
+function updateScoreHud(){
+  document.getElementById('scoreHud').textContent=`CT ${teams.ct} : ${teams.t} T`;
+}
+updateScoreHud();
+
+// =====================================================================
+// ===================== СЕТЕВАЯ ИГРА (REALTIME DB) ====================
+// =====================================================================
+let online=false,roomCode=null,myId=null;
+let remotePlayers=[];let remoteBullets=[];let lastNetSend=0;
+let myTeam='ct';let netMode='coop';
+
+function openNet(){document.getElementById('net').style.display='flex';document.getElementById('overlay').style.display='none';}
+window.openNet=openNet;
+function closeNet(){document.getElementById('net').style.display='none';document.getElementById('overlay').style.display='flex';}
+window.closeNet=closeNet;
+
+function joinRoom(){
+  if(!fbDb){document.getElementById('netStatus').textContent='Firebase не инициализирован';return;}
+  roomCode=document.getElementById('roomInput').value.trim()||'mrzoff-1';
+  netMode=document.getElementById('modeSelect').value;
+  myTeam=document.getElementById('teamSelect').value;
+  myId='p'+Math.random().toString(36).slice(2,8);
+  document.getElementById('net').style.display='none';
+  document.getElementById('overlay').style.display='none';
+  online=true;running=true;time=0;wave=1;kills=0;spawnTimer=0;
+  clearScene();
+  // локальный игрок
+  const spawnX=myTeam==='ct'?-8:8;
+  players.push(mkPlayer(spawnX,0,0,myTeam));
+  yaw=myTeam==='ct'?0:Math.PI;pitch=0;
+  document.getElementById('p2hud').style.display='block';
+  document.getElementById('scoreHud').style.display=(netMode==='2x2'||netMode==='defuse'||netMode==='1x1')?'block':'none';
+  if(netMode==='defuse') spawnBomb();
+  canvas.requestPointerLock();
+
+  const meRef=ref(fbDb,'rooms/'+roomCode+'/players/'+myId);
+  set(meRef,{x:spawnX,z:0,yaw:0,hp:100,score:0,team:myTeam,ts:serverTimestamp()});
+  onDisconnect(meRef).remove();
+
+  // комната: настройки
+  get(ref(fbDb,'rooms/'+roomCode+'/meta')).then(snap=>{
+    if(!snap.exists()){
+      set(ref(fbDb,'rooms/'+roomCode+'/meta'),{mode:netMode,createdAt:serverTimestamp()});
+    }
+  });
+
+  onValue(ref(fbDb,'rooms/'+roomCode+'/players'),snap=>{
+    const data=snap.val()||{};
+    for(let i=remotePlayers.length-1;i>=0;i--){
+      if(!data[remotePlayers[i].id]){scene.remove(remotePlayers[i].mesh);remotePlayers.splice(i,1);}
+    }
+    for(const id in data){
+      if(id===myId)continue;
+      const d=data[id];
+      let rp=remotePlayers.find(r=>r.id===id);
+      if(!rp){
+        const col=d.team==='ct'?0x33aaff:(d.team==='t'?0xff8a2a:0x33ff55);
+        const mesh=makePlayerMesh(col);scene.add(mesh);
+        rp={id,mesh,x:d.x,z:d.z,yaw:d.yaw||0,hp:d.hp||100,team:d.team||'ct',alive:true};
+        remotePlayers.push(rp);
+      }
+      rp.x=d.x;rp.z=d.z;rp.yaw=d.yaw||0;rp.hp=d.hp||100;rp.team=d.team||'ct';
+      rp.mesh.position.set(rp.x,0,rp.z);rp.mesh.rotation.y=rp.yaw;
+    }
+  });
+
+  onValue(ref(fbDb,'rooms/'+roomCode+'/bullets'),snap=>{
+    const data=snap.val()||{};
+    for(const id in data){
+      const b=data[id];
+      if(b.owner===myId)continue;
+      if(!remoteBullets.find(rb=>rb.id===id)){
+        const mesh=new THREE.Mesh(bulletGeo,new THREE.MeshBasicMaterial({color:b.color||0x33aaff}));
+        mesh.position.set(b.x,b.y,b.z);scene.add(mesh);
+        remoteBullets.push({id,mesh,x:b.x,y:b.y,z:b.z,vx:b.vx,vy:b.vy,vz:b.vz,life:2,dmg:25,owner:b.owner});
+      }
+    }
+  });
+
+  // бомба (синхронизация)
+  onValue(ref(fbDb,'rooms/'+roomCode+'/bomb'),snap=>{
+    const b=snap.val();
+    if(netMode!=='defuse')return;
+    if(!b){ if(bomb) removeBomb(); return; }
+    if(!bomb) spawnBomb();
+    bomb.x=b.x;bomb.z=b.z;bomb.planted=!!b.planted;bomb.defused=!!b.defused;
+    if(b.timer!==undefined)bomb.timer=b.timer;
+    bomb.mesh.position.set(bomb.x,0.2,bomb.z);
+    updateBombHud();
+  });
+
+  // счёт
+  onValue(ref(fbDb,'rooms/'+roomCode+'/score'),snap=>{
+    const s=snap.val()||{ct:0,t:0};teams=s;updateScoreHud();
+  });
+
+  document.getElementById('netStatus').textContent='Комната '+roomCode+' ('+netMode+'), ты — '+myTeam+', id '+myId;
+}
+window.joinRoom=joinRoom;
+
+function netSendBullet(b){
+  if(!online||!fbDb)return;
+  const id='b'+Math.random().toString(36).slice(2,10);
+  const refB=ref(fbDb,'rooms/'+roomCode+'/bullets/'+id);
+  set(refB,{x:b.x,y:b.y,z:b.z,vx:b.vx,vy:b.vy,vz:b.vz,owner:myId,team:b.team,color:b.colorHex,ts:serverTimestamp()});
+  setTimeout(()=>{try{remove(refB);}catch(e){}},2000);
+}
+function netSendPlayer(p){
+  if(!online||!fbDb)return;
+  update(ref(fbDb,'rooms/'+roomCode+'/players/'+myId),{
+    x:p.x,z:p.z,yaw:p.angle,hp:p.hp,score:p.score,team:p.team,ts:serverTimestamp()
+  });
+}
+function netPlantBomb(){
+  if(!online||!fbDb||!bomb)return;
+  set(ref(fbDb,'rooms/'+roomCode+'/bomb'),{x:bomb.x,z:bomb.z,planted:true,defused:false,timer:40,ts:serverTimestamp()});
+}
+function netDefuseBomb(){
+  if(!online||!fbDb||!bomb)return;
+  update(ref(fbDb,'rooms/'+roomCode+'/bomb'),{defused:true,ts:serverTimestamp()});
+  update(ref(fbDb,'rooms/'+roomCode+'/score'),{ct:(teams.ct||0)+1});
+}
+
+// =====================================================================
+// ============================ ОБНОВЛЕНИЕ ============================
+// =====================================================================
+function update(dt){
+  time+=dt;
+  const p1=players[0];
+  if(!p1)return;
+
+  let fwd=0,strafe=0;
+  if(keys['KeyW'])fwd+=1;
+  if(keys['KeyS'])fwd-=1;
+  if(keys['KeyA'])strafe-=1;
+  if(keys['KeyD'])strafe+=1;
+  const sinY=Math.sin(yaw),cosY=Math.cos(yaw);
+  const fwdX=-sinY,fwdZ=-cosY;
+  const rightX=cosY,rightZ=-sinY;
+  let mx=fwdX*fwd+rightX*strafe;
+  let mz=fwdZ*fwd+rightZ*strafe;
+  const ml=Math.hypot(mx,mz);
+  if(ml>0){mx/=ml;mz/=ml;p1.x+=mx*p1.speed*dt;p1.z+=mz*p1.speed*dt;}
+  p1.angle=yaw;
+  if(p1.shoot)shoot(p1);
+
+  // локальные P2.. (в локальных режимах)
+  if(!online){
+    for(let i=1;i<players.length;i++){
+      const p=players[i];
+      if(p.team==='ct'&&(mode==='2x2'||mode==='defuse')){
+        // боты-союзники: стреляют по ближайшему врагу
+        let best=null,bd=1e9;
+        for(const o of players){if(o.team!==p.team){const d=Math.hypot(o.x-p.x,o.z-p.z);if(d<bd){bd=d;best=o;}}}
+        if(best){p.angle=Math.atan2(best.x-p.x,-(best.z-p.z));if(bd<30)p.shoot=true;else p.shoot=false;}
+      } else if(p.team==='t'&&(mode==='2x2'||mode==='defuse')){
+        // боты-террористы: идут к центру, стреляют по CT
+        const tx=(mode==='defuse')?bombSite.x:0, tz=(mode==='defuse')?bombSite.z:0;
+        if(mode==='defuse'&&!bomb?.planted){p.angle=Math.atan2(tx-p.x,-(tz-p.z));p.x+=Math.sin(p.angle)*p.speed*0.5*dt;p.z+=Math.cos(p.angle)*p.speed*0.5*dt;}
+        let best=null,bd=1e9;
+        for(const o of players){if(o.team!==p.team){const d=Math.hypot(o.x-p.x,o.z-p.z);if(d<bd){bd=d;best=o;}}}
+        if(best&&bd<30){p.angle=Math.atan2(best.x-p.x,-(best.z-p.z));p.shoot=true;}else p.shoot=false;
+      }
+      if(p.shoot)shoot(p);
+      p.x=Math.max(-ARENA+1,Math.min(ARENA-1,p.x));
+      p.z=Math.max(-ARENA+1,Math.min(ARENA-1,p.z));
+      p.cool-=dt;p.inv-=dt;
+      if(p.mesh){p.mesh.position.set(p.x,0,p.z);p.mesh.rotation.y=p.angle;}
+    }
+  }
+  // P2 (локальный кооп) на стрелках
+  if(!online&&mode==='coop'&&players[1]){
+    const p2=players[1];let dx=0,dz=0;
+    if(keys['ArrowUp'])dz-=1;if(keys['ArrowDown'])dz+=1;if(keys['ArrowLeft'])dx-=1;if(keys['ArrowRight'])dx+=1;
+    const l2=Math.hypot(dx,dz);
+    if(l2){p2.x+=dx/l2*p2.speed*dt;p2.z+=dz/l2*p2.speed*dt;p2.angle=Math.atan2(dx,-dz);}
+    else{
+      let best=null,bd=1e9;
+      for(const e of enemies){const d=Math.hypot(e.x-p2.x,e.z-p2.z);if(d<bd){bd=d;best=e;}}
+      if(best)p2.angle=Math.atan2(best.x-p2.x,-(best.z-p2.z));
+    }
+    if(keys['Enter']||keys['NumpadEnter'])shoot(p2);
+  }
+  p1.x=Math.max(-ARENA+1,Math.min(ARENA-1,p1.x));
+  p1.z=Math.max(-ARENA+1,Math.min(ARENA-1,p1.z));
+  p1.cool-=dt;p1.inv-=dt;
+
+  if(online&&time-lastNetSend>0.066){netSendPlayer(p1);lastNetSend=time;}
+
+  spawnTimer-=dt;
+  if((mode==='solo'||mode==='coop')&&spawnTimer<=0){
+    spawnTimer=Math.max(0.28,1.1-wave*0.05);spawnEnemy();if(Math.random()<wave*0.1)spawnEnemy();
+  }
+
+  // таймер раунда / бомбы
+  if(mode==='defuse'&&bomb){
+    if(bomb.planted&&!bomb.defused){
+      bomb.timer-=dt;
+      if(bomb.timer<=0){
+        teams.t++;updateScoreHud();
+        if(online) update(ref(fbDb,'rooms/'+roomCode+'/score'),{t:(teams.t||0)});
+        endGame('t');
+      }
+    } else if(!bomb.planted&&roundActive){
+      roundTime-=dt;
+      if(roundTime<=0){teams.ct++;updateScoreHud();endGame('ct');}
+    }
+    updateBombHud();
+  }
+
+  // пули (локальные)
+  for(let i=bullets.length-1;i>=0;i--){
+    const b=bullets[i];
+    b.x+=b.vx*dt;b.y+=b.vy*dt;b.z+=b.vz*dt;b.life-=dt;
+    b.mesh.position.set(b.x,b.y,b.z);
+    if(b.life<=0||Math.abs(b.x)>ARENA+5||Math.abs(b.z)>ARENA+5){scene.remove(b.mesh);bullets.splice(i,1);continue;}
+
+    if(mode==='vs'||mode==='2x2'||mode==='defuse'){
+      // попадание по игрокам противоположной команды
+      let hit=false;
+      for(const p of players){
+        if(p.id===b.owner||p.team===b.team||!p.alive)continue;
+        const d=Math.hypot(p.x-b.x,1.2-b.y,p.z-b.z);
+        if(d<1.4){
+          p.hp-=b.dmg;p.inv=0.3;burst(b.x,b.y,b.z,b.colorHex,10);
+          scene.remove(b.mesh);bullets.splice(i,1);
+          if(p.hp<=0){p.alive=false;if(p.mesh)p.mesh.visible=false;burst(p.x,1.2,p.z,0xff3333,20);}
+          hit=true;break;
+        }
+      }
+      if(hit)continue;
+    }else{
+      let hit=false;
+      for(let j=enemies.length-1;j>=0;j--){
+        const e=enemies[j];
+        const d=Math.hypot(e.x-b.x,e.y-b.y,e.z-b.z);
+        if(d<e.r+0.55){
+          e.hp-=b.dmg;burst(b.x,b.y,b.z,b.colorHex,6);
+          scene.remove(b.mesh);bullets.splice(i,1);
+          if(e.hp<=0){
+            scene.remove(e.mesh);enemies.splice(j,1);kills++;players[b.owner].score++;
+            burst(e.x,e.y,e.z,e.color,22);
+            if(Math.random()<0.15)spawnPickup(e.x,e.z);
+          }
+          hit=true;break;
+        }
+      }
+      if(hit)continue;
+    }
+  }
+
+  // удалённые пули
+  for(let i=remoteBullets.length-1;i>=0;i--){
+    const rb=remoteBullets[i];
+    rb.x+=rb.vx*dt;rb.y+=rb.vy*dt;rb.z+=rb.vz*dt;rb.life-=dt;
+    rb.mesh.position.set(rb.x,rb.y,rb.z);
+    if(rb.life<=0||Math.abs(rb.x)>ARENA+5||Math.abs(rb.z)>ARENA+5){
+      scene.remove(rb.mesh);remoteBullets.splice(i,1);continue;
+    }
+    // проверка попадания по локальным игрокам (в сетевом режиме)
+    if(online){
+      let hit=false;
+      for(const p of players){
+        if(p.team===rb.team)continue;
+        const d=Math.hypot(p.x-rb.x,1.2-rb.y,p.z-rb.z);
+        if(d<1.4){p.hp-=rb.dmg;p.inv=0.3;burst(rb.x,rb.y,rb.z,0x33aaff,10);scene.remove(rb.mesh);remoteBullets.splice(i,1);hit=true;break;}
+      }
+      if(hit)continue;
+    }
+    // попадание по врагам (в кооп-сети)
+    for(let j=enemies.length-1;j>=0;j--){
+      const e=enemies[j];
+      const d=Math.hypot(e.x-rb.x,e.y-rb.y,e.z-rb.z);
+      if(d<e.r+0.55){
+        e.hp-=rb.dmg;burst(rb.x,rb.y,rb.z,0x33aaff,6);
+        scene.remove(rb.mesh);remoteBullets.splice(i,1);
+        if(e.hp<=0){scene.remove(e.mesh);enemies.splice(j,1);kills++;burst(e.x,e.y,e.z,e.color,22);}
+        break;
+      }
+    }
+  }
+
+  // враги (волны)
+  for(const e of enemies){
+    let best=players[0],bd=1e9;
+    for(const p of players){if(!p.alive)continue;const d=Math.hypot(p.x-e.x,p.z-e.z);if(d<bd){bd=d;best=p;}}
+    const a=Math.atan2(best.x-e.x,best.z-e.z);
+    e.x+=Math.sin(a)*e.speed*dt;e.z+=Math.cos(a)*e.speed*dt;
+    e.mesh.position.set(e.x,e.y+Math.sin(time*3+e.x)*0.15,e.z);
+    e.mesh.lookAt(best.x,e.mesh.position.y,best.z);
+    if(bd<e.r+0.9&&best.inv<=0){
+      best.hp-=12;best.inv=0.6;burst(best.x,1.2,best.z,0xff3333,10);
+      if(best.hp<=0){best.alive=false;if(best.id===0)endGame(-1);}
+    }
+  }
+
+  // бонусы
+  for(let i=pickups.length-1;i>=0;i--){
+    const pk=pickups[i];
+    pk.mesh.rotation.y+=dt*2;pk.mesh.position.y=1+Math.sin(time*4+pk.x)*0.25;
+    for(const p of players){
+      if(!p.alive)continue;
+      if(Math.hypot(p.x-pk.x,p.z-pk.z)<1.5){
+        if(pk.type==='hp')p.hp=Math.min(p.maxhp,p.hp+30);else p.score+=2;
+        burst(pk.x,1,pk.z,pk.type==='hp'?0x33ff55:0xffcc22,10);
+        scene.remove(pk.mesh);pickups.splice(i,1);break;
+      }
+    }
+  }
+
+  // проверка победы в командных режимах (локально)
+  if(!online&&(mode==='vs'||mode==='2x2')){
+    const ctAlive=players.filter(p=>p.team==='ct'&&p.alive).length;
+    const tAlive=players.filter(p=>p.team==='t'&&p.alive).length;
+    if(ctAlive===0){teams.t++;updateScoreHud();endGame('t');}
+    else if(tAlive===0){teams.ct++;updateScoreHud();endGame('ct');}
+  }
+
+  // частицы
+  for(const p of particlePool){
+    if(!p.alive)continue;
+    p.life-=dt;
+    if(p.life<=0){p.alive=false;p.mesh.visible=false;continue;}
+    p.mesh.position.x+=p.vx*dt;p.mesh.position.y+=p.vy*dt;p.mesh.position.z+=p.vz*dt;
+    p.vy-=22*dt;p.vx*=0.94;p.vz*=0.94;
+    if(p.mesh.position.y<0.05)p.mesh.position.y=0.05;
+    p.mesh.material.opacity=p.life/p.max;
+    p.mesh.scale.setScalar(0.5*p.life/p.max+0.1);
+  }
+
+  const flash=gunGroup.getObjectByName('flash');
+  if(flash&&flash.material.opacity>0){flash.material.opacity=Math.max(0,flash.material.opacity-dt*8);}
+
+  wave=1+Math.floor(time/15);
+  document.getElementById('p1hud').textContent=`${p1.team==='ct'?'CT':'T'}: ❤ ${Math.max(0,Math.ceil(p1.hp))} | ⚔ ${p1.score}`;
+  if(players[1])document.getElementById('p2hud').textContent=`P2: ❤ ${Math.max(0,Math.ceil(players[1].hp))} | ⚔ ${players[1].score}`;
+  else if(online){
+    const rp=remotePlayers[0];
+    document.getElementById('p2hud').textContent=rp?`${rp.team==='ct'?'CT':'T'}: ❤ ${Math.max(0,Math.ceil(rp.hp))}`:'Ожидание игрока...';
+  }
+}
+
+function updateCamera(dt){
+  if(!players[0])return;
+  const p=players[0];
+  camera.position.set(p.x,EYE_H,p.z);
+  camera.rotation.set(pitch,yaw,0,'YXZ');
+  const moving=keys['KeyW']||keys['KeyS']||keys['KeyA']||keys['KeyD'];
+  if(moving){const bob=Math.sin(time*10)*0.03;camera.position.y=EYE_H+bob;}
+  gunGroup.position.x=Math.sin(time*10)*0.008;
+  gunGroup.position.y=Math.cos(time*20)*0.006;
+}
+
+addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+
+function loop(t){
+  const dt=Math.min(0.033,(t-lastT)/1000);lastT=t;
+  if(running){update(dt);updateCamera(dt);}
+  renderer.render(scene,camera);
+  requestAnimationFrame(loop);
+}
+
+document.getElementById('loading').style.display='none';
+document.getElementById('overlay').style.display='flex';
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
